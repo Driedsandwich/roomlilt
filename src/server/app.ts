@@ -143,7 +143,7 @@ export async function createApplication(options: { dataFile?: string } = {}) {
     server.registerTool('commit_plan', {
       description: 'Ask every yielding member for explicit MCP form consent. Commit atomically only when everyone accepts the exact current plan.',
       inputSchema: { planId: z.string().min(1) },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     }, async ({ planId }, extra) => {
       const plan = offeredPlans.get(planId);
       if (!plan) return toolError(new Error('Choose a plan proposed in this session first.'));
@@ -202,7 +202,7 @@ export async function createApplication(options: { dataFile?: string } = {}) {
       inputSchema: {
         activityId: z.string().min(1), change: z.enum(['extend', 'cancel']),
         minutes: z.number().int().min(15).max(180).refine(value => value % 15 === 0, 'Use 15-minute increments.').optional(),
-      }, annotations: { readOnlyHint: false, destructiveHint: false },
+      }, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     }, async ({ activityId, change, minutes }) => {
       try {
         return await mutate(async () => {
