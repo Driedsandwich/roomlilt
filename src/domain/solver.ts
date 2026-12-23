@@ -242,7 +242,7 @@ export function applyPlan(state: HouseholdState, plan: Plan, acceptedBy: MemberI
 
 export function reportChange(state: HouseholdState, activityId: string, change: 'extend' | 'cancel', minutes = 30): { state: HouseholdState; affectedAgreementIds: string[]; keptAgreementIds: string[]; plans: Plan[]; conflicts: Conflict[] } {
   const activity = state.activities.find((a) => a.id === activityId);
-  if (!activity) throw new Error('Activity not found.');
+  if (!activity) throw new Error(`Activity not found. Use one of: ${state.activities.map((a) => a.id).join(', ')}.`);
   if (activity.fixed) throw new Error('Protected fixed activities cannot be changed.');
   if (change !== 'extend' && change !== 'cancel') throw new Error('Change must be extend or cancel.');
   if (change === 'extend' && (!Number.isInteger(minutes) || minutes <= 0 || minutes % 15 !== 0 || activity.end + minutes > DAY_END)) throw new Error('Extension must use positive 15-minute increments within the day.');
