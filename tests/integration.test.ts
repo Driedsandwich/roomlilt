@@ -182,7 +182,7 @@ describe('real SDK client over stateful Streamable HTTP', () => {
       else { second.release(); await late.waiting; }
       return { action: 'accept', content: { consent: true, memberId } };
     });
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
     const commit = connection.client.callTool({ name: 'commit_plan', arguments: { planId: plan.id } }, undefined, { timeout: TOOL_CALL_TIMEOUT_MS });
     await first.waiting;
     await vi.advanceTimersByTimeAsync(70_000);
@@ -217,7 +217,7 @@ describe('real SDK client over stateful Streamable HTTP', () => {
       }
       return { action: 'accept', content: { consent: true, memberId } };
     });
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
     const controller = new AbortController();
     const commit = connection.client.callTool({ name: 'commit_plan', arguments: { planId: plan.id } }, undefined, { timeout: 1000, signal: controller.signal });
     const rejected = expect(commit).rejects.toThrow(reason === 'timeout' ? /timed out/i : /cancelled/i);
@@ -436,4 +436,22 @@ describe('real SDK client over stateful Streamable HTTP', () => {
     }, body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }) })).status).toBe(400);
     expect((await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).status).toBe(400);
   });
+});
+
+it('refuses misspelled, missing and impossible arguments, and marks answers as sample data', async () => {
+  const { client } = await connect();
+  const before = app.store.snapshot();
+  for (const [name, args, message] of [
+    ['find_conflicts', { day: '2026-10-19' }, /"day"[^]*date \(optional\)/],
+    ['find_conflicts', { date: '2026-02-30' }, /real calendar date/],
+    ['propose_plans', {}, /conflictId \(required\)/],
+    ['report_change', { activityId: 'leo-meeting', change: 'extend', minute: 60 }, /"minute"[^]*minutes \(optional\)/],
+    ['reset_demo', { confirm: true }, /takes no arguments/],
+  ] as const) {
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError, name).toBe(true);
+    expect(JSON.stringify(result.content).replaceAll('\\"', '"')).toMatch(message);
+  }
+  expect(app.store.snapshot()).toEqual(before);
+  expect(JSON.stringify((await client.callTool({ name: 'find_conflicts' })).content)).toContain('Sample data');
 });
