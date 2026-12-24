@@ -41,6 +41,8 @@ async function twoMemberPlan(connection: Awaited<ReturnType<typeof connect>>) {
   ];
   await app.store.save(state);
   const conflict = (await connection.call('find_conflicts')).conflicts![0];
+  // Text-only clients need the ID that propose_plans takes.
+  expect(JSON.stringify((await connection.client.callTool({ name: 'find_conflicts', arguments: {} })).content)).toContain(conflict.id);
   const plans = (await connection.call('propose_plans', { conflictId: conflict.id })).plans!;
   const plan = plans.find(candidate => candidate.yieldingMemberIds.length === 2)!;
   expect(plan).toBeDefined();

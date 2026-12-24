@@ -17,7 +17,10 @@ import { CONSENT_TIMEOUT_MS } from '../shared/timeouts.js';
 export const PROTOCOL_VERSION = '2025-11-25';
 
 function result(data: ToolData): CallToolResult {
-  return { content: [{ type: 'text', text: data.message }], structuredContent: { ...data } };
+  // Clients that show only text content to the model need the IDs too; the full state stays in get_household_state.
+  const { message, state, ...details } = data;
+  const readable = data.kind === 'state' ? { state } : details;
+  return { content: [{ type: 'text', text: message }, { type: 'text', text: JSON.stringify(readable) }], structuredContent: { ...data } };
 }
 
 function toolError(error: unknown): CallToolResult {
@@ -120,18 +123,18 @@ export async function createApplication(options: { dataFile?: string } = {}) {
     });
 
     server.registerTool('find_conflicts', {
-      description: 'Find overlapping shared resources and noise versus quiet constraints for a demo date.',
-      inputSchema: { date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() },
+      description: 'Find overlapping shared resources and noise versus quiet constraints. Returns the conflict IDs that propose_plans needs. Omit date for the demo day; no other day has data.',
+      inputSchema: z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD, for example 2026-10-19.').optional() }).strict(),
       annotations: { readOnlyHint: true },
     }, async ({ date }) => {
       const state = store.snapshot();
       const conflicts = findConflicts(state, date ?? state.date);
-      return result({ kind: 'conflicts', message: conflicts.length ? `${conflicts.length} conflict group${conflicts.length === 1 ? ' needs' : 's need'} an agreement. Protected needs stay unchanged.` : 'No clashes for this date.', conflicts, state });
+      return result({ kind: 'conflicts', message: conflicts.length ? `${conflicts.length} conflict group${conflicts.length === 1 ? ' needs' : 's need'} an agreement. Protected needs stay unchanged.` : state.activities.some(activity => activity.date === (date ?? state.date)) ? 'No clashes for this date.' : `No activities are recorded for ${date ?? state.date}. This demo only has data for ${state.date}.`, conflicts, state });
     });
 
     server.registerTool('propose_plans', {
       description: 'Compare up to three feasible plans with concrete member changes and fairness impact. Replaces this session\'s previous proposal menu; resolve one conflict group at a time. Does not commit.',
-      inputSchema: { conflictId: z.string().min(1), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }, annotations: { readOnlyHint: true },
+      inputSchema: { conflictId: z.string().min(1), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD, for example 2026-10-19.').optional() }, annotations: { readOnlyHint: true },
     }, async ({ conflictId, date }) => {
       try {
         const plans = proposePlans(store.snapshot(), conflictId, date);
@@ -198,7 +201,7 @@ export async function createApplication(options: { dataFile?: string } = {}) {
     });
 
     server.registerTool('report_change', {
-      description: 'Record an actual event extension or cancellation. Replan only its affected conflict component; proposals still require fresh consent.',
+      description: 'Record an actual event extension or cancellation. Replan only its affected conflict component; proposals still require fresh consent. activityId comes from get_household_state. minutes applies to extend only: 15 to 180 in steps of 15, default 30.',
       inputSchema: {
         activityId: z.string().min(1), change: z.enum(['extend', 'cancel']),
         minutes: z.number().int().min(15).max(180).refine(value => value % 15 === 0, 'Use 15-minute increments.').optional(),
