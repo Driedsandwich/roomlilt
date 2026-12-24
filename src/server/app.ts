@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve, relative, isAbsolute } from 'node:path';
 import type { Server as HttpServer } from 'node:http';
 import express from 'express';
-import { z } from 'zod';
+import { z } from 'zod/v4';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -16,11 +16,22 @@ import { CONSENT_TIMEOUT_MS } from '../shared/timeouts.js';
 
 export const PROTOCOL_VERSION = '2025-11-25';
 
+const SAMPLE = 'Sample data: a fictional household, not a real one.';
+const demoDate = z.iso.date('Use a real calendar date as YYYY-MM-DD, for example 2026-10-19.').optional();
+/** Refuse unknown argument names. When a name is unknown or a required one is missing, list the usable names. */
+function strictInput<S extends z.ZodRawShape>(shape: S) {
+  const names = Object.entries(shape).map(([name, field]) => `${name} (${(field as z.ZodType).safeParse(undefined).success ? 'optional' : 'required'})`);
+  return z.strictObject(shape).refine(() => false, {
+    error: names.length ? `This tool takes only: ${names.join(', ')}.` : 'This tool takes no arguments. Call it with {}.',
+    when: ({ issues }) => issues.some(issue => issue.code === 'unrecognized_keys' || issue.input === undefined),
+  });
+}
+
 function result(data: ToolData): CallToolResult {
   // Clients that show only text content to the model need the IDs too; the full state stays in get_household_state.
   const { message, state, ...details } = data;
   const readable = data.kind === 'state' ? { state } : details;
-  return { content: [{ type: 'text', text: message }, { type: 'text', text: JSON.stringify(readable) }], structuredContent: { ...data } };
+  return { content: [{ type: 'text', text: message }, { type: 'text', text: JSON.stringify({ sample: SAMPLE, ...readable }) }], structuredContent: { ...data, sample: SAMPLE } };
 }
 
 function toolError(error: unknown): CallToolResult {
@@ -107,12 +118,12 @@ export async function createApplication(options: { dataFile?: string } = {}) {
 
     server.registerTool('get_household_state', {
       description: 'Read the fictional household schedule, protected sleep, and persisted agreements.',
-      inputSchema: {}, annotations: { readOnlyHint: true },
+      inputSchema: strictInput({}), annotations: { readOnlyHint: true },
     }, async () => result({ kind: 'state', message: 'Here is the household schedule and what everyone agreed.', state: store.snapshot() }));
 
     server.registerTool('get_fairness_ledger', {
       description: 'Read yields in the last 14 days, separated into required and negotiated yields, with bounded effort points.',
-      inputSchema: {}, annotations: { readOnlyHint: true },
+      inputSchema: strictInput({}), annotations: { readOnlyHint: true },
     }, async () => {
       const state = store.snapshot();
       const summaries = state.ledger.map(entry => {
@@ -124,7 +135,7 @@ export async function createApplication(options: { dataFile?: string } = {}) {
 
     server.registerTool('find_conflicts', {
       description: 'Find overlapping shared resources and noise versus quiet constraints. Returns the conflict IDs that propose_plans needs. Omit date for the demo day; no other day has data.',
-      inputSchema: z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD, for example 2026-10-19.').optional() }).strict(),
+      inputSchema: strictInput({ date: demoDate }),
       annotations: { readOnlyHint: true },
     }, async ({ date }) => {
       const state = store.snapshot();
@@ -134,7 +145,7 @@ export async function createApplication(options: { dataFile?: string } = {}) {
 
     server.registerTool('propose_plans', {
       description: 'Compare up to three feasible plans with concrete member changes and fairness impact. Replaces this session\'s previous proposal menu; resolve one conflict group at a time. Does not commit.',
-      inputSchema: { conflictId: z.string().min(1), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD, for example 2026-10-19.').optional() }, annotations: { readOnlyHint: true },
+      inputSchema: strictInput({ conflictId: z.string().min(1), date: demoDate }), annotations: { readOnlyHint: true },
     }, async ({ conflictId, date }) => {
       try {
         const plans = proposePlans(store.snapshot(), conflictId, date);
@@ -145,7 +156,7 @@ export async function createApplication(options: { dataFile?: string } = {}) {
 
     server.registerTool('commit_plan', {
       description: 'Ask every yielding member for explicit MCP form consent. Commit atomically only when everyone accepts the exact current plan.',
-      inputSchema: { planId: z.string().min(1) },
+      inputSchema: strictInput({ planId: z.string().min(1) }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     }, async ({ planId }, extra) => {
       const plan = offeredPlans.get(planId);
@@ -202,10 +213,10 @@ export async function createApplication(options: { dataFile?: string } = {}) {
 
     server.registerTool('report_change', {
       description: 'Record an actual event extension or cancellation. Replan only its affected conflict component; proposals still require fresh consent. activityId comes from get_household_state. minutes applies to extend only: 15 to 180 in steps of 15, default 30.',
-      inputSchema: {
+      inputSchema: strictInput({
         activityId: z.string().min(1), change: z.enum(['extend', 'cancel']),
         minutes: z.number().int().min(15).max(180).refine(value => value % 15 === 0, 'Use 15-minute increments.').optional(),
-      }, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+      }), annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     }, async ({ activityId, change, minutes }) => {
       try {
         return await mutate(async () => {
@@ -221,7 +232,7 @@ export async function createApplication(options: { dataFile?: string } = {}) {
 
     server.registerTool('reset_demo', {
       description: 'Restore the canonical fictional day and historical ledger. Removes demo agreements.',
-      inputSchema: {}, annotations: { readOnlyHint: false, destructiveHint: true },
+      inputSchema: strictInput({}), annotations: { readOnlyHint: false, destructiveHint: true },
     }, async () => {
       try {
         return await mutate(async () => {
@@ -233,8 +244,8 @@ export async function createApplication(options: { dataFile?: string } = {}) {
       } catch (error) { return toolError(error); }
     });
 
-    server.registerResource('household-state', 'household://state', { mimeType: 'application/json', description: 'Fictional household schedule and agreements.' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(store.snapshot(), null, 2) }] }));
-    server.registerResource('fairness-ledger', 'household://ledger', { mimeType: 'application/json', description: 'Fictional yields in the last 14 days: required, negotiated, and bounded effort points.' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(store.snapshot().ledger, null, 2) }] }));
+    server.registerResource('household-state', 'household://state', { mimeType: 'application/json', description: 'Sample data. Fictional household schedule and agreements.' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(store.snapshot(), null, 2) }] }));
+    server.registerResource('fairness-ledger', 'household://ledger', { mimeType: 'application/json', description: 'Sample data. Fictional yields in the last 14 days: required, negotiated, and bounded effort points.' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(store.snapshot().ledger, null, 2) }] }));
     server.registerPrompt('resolve-household-fairly', {
       description: 'Mediate today without assuming consent or repeatedly burdening the same member.', argsSchema: {},
     }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: `For ${store.snapshot().date}, call get_household_state and get_fairness_ledger, then find_conflicts. Resolve one conflict group at a time with propose_plans; each proposal replaces the previous menu. Explain every concrete change and cumulative burden. Use commit_plan only after the user chooses; it must elicit each yielding member's explicit consent. Then find remaining conflicts again. Preserve unaffected agreements after report_change.` } }] }));
